@@ -1,4 +1,3 @@
-
 const fs = require('fs');
 const path = require('path');
 const settings = require('../settings');
@@ -161,6 +160,19 @@ async function helpCommand(sock, chatId, message) {
 ┃
 ┃ ▸ ${prefix}autostatusreact
 ┃   └ Auto-react to status
+┃
+┗━━━━━━━━━━━━━━━━━━━━
+
+┏━━━〔 ${toBold('UPDATES')} 〕
+┃
+┃ ▸ ${prefix}updatezip
+┃   └ Pull latest version from GitHub
+┃
+┃ ▸ ${prefix}update
+┃   └ Git pull (if .git exists)
+┃
+┃ ▸ ${prefix}restart
+┃   └ Restart the bot
 ┃
 ┗━━━━━━━━━━━━━━━━━━━━
 
