@@ -181,3 +181,19 @@ logs/
 
 # Private Edric configuration
 settings.js
+
+node_modules/
+session/*
+!session/.gitkeep
+temp/*
+!temp/.gitkeep
+data/*
+!data/.gitkeep
+settings.js
+.env
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
