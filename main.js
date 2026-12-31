@@ -28,7 +28,7 @@ const { isSudo } = require('./lib/index');
 const isOwnerOrSudo = require('./lib/isOwner');
 const isAdmin = require('./lib/isAdmin');
 
-// ---- ONLY the kept commands ----
+// ---- Commands ----
 const aboutCommand       = require('./commands/about');
 const aliveCommand       = require('./commands/alive');
 const pingCommand        = require('./commands/ping');
@@ -45,6 +45,9 @@ const vv2Command         = require('./commands/vv2');
 const savestatusCommand  = require('./commands/savestatus');
 const { autoStatusCommand, autoStatusReactCommand, handleStatusUpdate } = require('./commands/autostatus');
 const { autoSave: savestatusAutoSave } = savestatusCommand;
+
+// ---- NEW: update command ----
+const updateZipCommand   = require('./commands/updatezip');
 
 // ---- globals ----
 global.packname = settings.packname;
@@ -96,7 +99,7 @@ async function handleMessages(sock, messageUpdate) {
 
         console.log(`📝 ${isGroup ? 'group' : 'private'}: ${userMessage}`);
 
-        // Read mode from settings.js instead of messageCount.json
+        // Read mode from settings.js
         const isPublic = (settings.commandMode || 'public') === 'public';
 
         const isOwnerOrSudoCheck = message.key.fromMe || senderIsOwnerOrSudo;
@@ -161,6 +164,11 @@ async function handleMessages(sock, messageUpdate) {
                 await autoStatusReactCommand(sock, chatId, message, userMessage.split(' ').slice(1)); commandExecuted = true; break;
             case userMessage.startsWith('.autostatus'):
                 await autoStatusCommand(sock, chatId, message, userMessage.split(' ').slice(1)); commandExecuted = true; break;
+
+            // ✅ NEW: update from GitHub zip
+            case userMessage === '.updatezip':
+                await updateZipCommand(sock, chatId, message); commandExecuted = true; break;
+
             default:
                 break;
         }
