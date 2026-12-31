@@ -178,3 +178,6 @@ logs/
 # Private keys
 *.pem
 *.key
+
+# Private Edric configuration
+settings.js
