@@ -155,3 +155,26 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+# Dependencies
+node_modules/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# WhatsApp authentication
+session/
+sessions/
+auth/
+auth_info_baileys/
+creds.json
+
+# Temporary files
+temp/
+logs/
+*.log
+
+# Private keys
+*.pem
+*.key
