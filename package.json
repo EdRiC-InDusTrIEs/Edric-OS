@@ -1,0 +1,30 @@
+{
+  "name": "edric-mini",
+  "version": "1.0.0",
+  "description": "Edric Mini - lightweight WhatsApp bot",
+  "main": "index.js",
+  "scripts": {
+    "start": "node --max-old-space-size=180 --no-warnings index.js",
+    "pair": "node index.js --pairing-code"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.3.1",
+    "@hapi/boom": "^10.0.1",
+    "awesome-phonenumber": "^5.9.0",
+    "axios": "^1.8.4",
+    "chalk": "^4.1.2",
+    "file-type": "^16.5.4",
+    "fs-extra": "^11.2.0",
+    "libphonenumber-js": "^1.11.18",
+    "moment-timezone": "^0.5.43",
+    "node-cache": "^5.1.2",
+    "node-fetch": "^2.7.0",
+    "node-webpmux": "^3.1.0",
+    "pino": "^8.21.0",
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^0.12.0"
+  }
+}
