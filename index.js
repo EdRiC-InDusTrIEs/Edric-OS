@@ -1,311 +1,443 @@
-require('./settings')
-const { Boom } = require('@hapi/boom')
-const fs = require('fs')
-const chalk = require('chalk')
-const path = require('path')
-const axios = require('axios')
-const http = require('http')
-const { handleMessages, handleGroupParticipantUpdate, handleStatus } = require('./main');
-const PhoneNumber = require('awesome-phonenumber')
-const { smsg, isUrl, generateMessageTag, getBuffer, getSizeMedia, fetch, await: _await, sleep } = require('./lib/myfunc')
-const {
-    default: makeWASocket,
-    useMultiFileAuthState,
-    DisconnectReason,
-    fetchLatestWaWebVersion,
-    jidDecode,
-    proto,
-    jidNormalizedUser,
-    makeCacheableSignalKeyStore,
-    delay,
-    Browsers
-} = require("@whiskeysockets/baileys")
-const viewOnce = require('./lib/viewOnce')
-const NodeCache = require("node-cache")
-const pino = require("pino")
-const { rmSync } = require('fs')
+const fs = require('fs');
+const path = require('path');
 
-const store = require('./lib/lightweight_store')
-store.readFromFile()
-const settings = require('./settings')
-setInterval(() => store.writeToFile(), settings.storeWriteInterval || 10000)
-
-// ==== KEEP-ALIVE SERVER ON THE EXACT PANEL PORT (25413) ====
-const KEEP_ALIVE_PORT = process.env.SERVER_PORT || 25413
-http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/plain' })
-    res.end('Edric Mini is alive')
-}).listen(KEEP_ALIVE_PORT, () => {
-    console.log(`🌐 Keep-alive server listening on port ${KEEP_ALIVE_PORT}`)
-})
-
-// GC if available
-setInterval(() => {
-    if (global.gc) {
-        global.gc()
-        console.log('🧹 Garbage collection completed')
-    }
-}, 60_000)
-
-// Restart if RAM too high — safer threshold for 200MB panel
-setInterval(() => {
-    const used = process.memoryUsage().rss / 1024 / 1024
-    if (used > 170) {
-        console.log(`⚠️ RAM too high (${used.toFixed(1)}MB > 170MB), restarting bot...`)
-        process.exit(1)
-    }
-}, 30_000)
-
-// Safe 12-hour restart
-setInterval(() => {
-    console.log('🔄 12-hour safe restart...')
-    process.exit(0)
-}, 12 * 60 * 60 * 1000)
-
-// Auto-read number from settings.js
-let rawNumber = String(settings.ownerNumber || '').replace(/[^0-9]/g, '')
-if (!rawNumber) {
-    console.error('❌ ownerNumber is missing in settings.js!')
-    process.exit(1)
-}
-
-let owner = [];
-try {
-    owner = JSON.parse(fs.readFileSync('./data/owner.json'))
-} catch {
-    owner = [rawNumber + '@s.whatsapp.net']
-}
-
-global.botname = "Edric"
-global.themeemoji = "•"
-global.phoneNumber = rawNumber
-
-async function startEdricBot() {
+// Function to load user and group data from JSON file
+function loadUserGroupData() {
     try {
-        let { version } = await fetchLatestWaWebVersion()
-        const { state, saveCreds } = await useMultiFileAuthState(`./session`)
-        const msgRetryCounterCache = new NodeCache()
-
-        // KEY FIX:
-        // - If not paired yet (no state.creds.me) → use Ubuntu/Chrome so pairing code works
-        // - If already paired (state.creds.me exists) → use Android 13 so WhatsApp sends view-once keys
-        const isPaired = !!(state.creds && state.creds.me && state.creds.me.id)
-        const browserIdentity = isPaired ? Browsers.android('13') : Browsers.ubuntu("Chrome")
-
-        console.log(chalk.cyan(`🌐 Browser identity: ${isPaired ? 'Android 13 (paired)' : 'Ubuntu Chrome (pairing)'}`))
-
-        const EdricBot = makeWASocket({
-            version,
-            logger: pino({ level: 'silent' }),
-            printQRInTerminal: false,
-            browser: browserIdentity,
-            auth: {
-                creds: state.creds,
-                keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "fatal" }).child({ level: "fatal" })),
-            },
-            markOnlineOnConnect: false,
-            generateHighQualityLinkPreview: false,
-            syncFullHistory: false,
-            getMessage: async (key) => {
-                let jid = jidNormalizedUser(key.remoteJid)
-                let msg = await store.loadMessage(jid, key.id)
-                return msg?.message || ""
-            },
-            msgRetryCounterCache,
-            defaultQueryTimeoutMs: 60000,
-            connectTimeoutMs: 60000,
-            keepAliveIntervalMs: 10000,
-        })
-
-        EdricBot.ev.on('creds.update', saveCreds)
-        store.bind(EdricBot.ev)
-
-        EdricBot.ev.on('messages.upsert', async chatUpdate => {
-            try {
-                for (const m of chatUpdate.messages) viewOnce.cacheViewOnce(m)
-                const mek = chatUpdate.messages[0]
-                if (!mek.message) return
-                mek.message = (Object.keys(mek.message)[0] === 'ephemeralMessage') ? mek.message.ephemeralMessage.message : mek.message
-                if (mek.key && mek.key.remoteJid === 'status@broadcast') {
-                    await handleStatus(EdricBot, chatUpdate);
-                    return;
-                }
-                if (!EdricBot.public && !mek.key.fromMe && chatUpdate.type === 'notify') {
-                    const isGroup = mek.key?.remoteJid?.endsWith('@g.us')
-                    if (!isGroup) return
-                }
-                if (mek.key.id.startsWith('BAE5') && mek.key.id.length === 16) return
-
-                if (EdricBot?.msgRetryCounterCache) {
-                    EdricBot.msgRetryCounterCache.clear()
-                }
-
-                try {
-                    await handleMessages(EdricBot, chatUpdate, true)
-                } catch (err) {
-                    console.error("Error in handleMessages:", err)
-                }
-            } catch (err) {
-                console.error("Error in messages.upsert:", err)
-            }
-        })
-
-        EdricBot.decodeJid = (jid) => {
-            if (!jid) return jid
-            if (/:\d+@/gi.test(jid)) {
-                let decode = jidDecode(jid) || {}
-                return decode.user && decode.server && decode.user + '@' + decode.server || jid
-            } else return jid
+        const dataPath = path.join(__dirname, '../data/userGroupData.json');
+        if (!fs.existsSync(dataPath)) {
+            const defaultData = {
+                antibadword: {},
+                antilink: {},
+                welcome: {},
+                goodbye: {},
+                chatbot: {},
+                warnings: {},
+                sudo: []
+            };
+            fs.writeFileSync(dataPath, JSON.stringify(defaultData, null, 2));
+            return defaultData;
         }
-
-        EdricBot.ev.on('contacts.update', update => {
-            for (let contact of update) {
-                let id = EdricBot.decodeJid(contact.id)
-                if (store && store.contacts) store.contacts[id] = { id, name: contact.notify }
-            }
-        })
-
-        EdricBot.getName = (jid, withoutContact = false) => {
-            const id = EdricBot.decodeJid(jid)
-            withoutContact = EdricBot.withoutContact || withoutContact
-            let v
-            if (id.endsWith("@g.us")) return new Promise(async (resolve) => {
-                v = store.contacts[id] || {}
-                if (!(v.name || v.subject)) v = EdricBot.groupMetadata(id) || {}
-                resolve(v.name || v.subject || PhoneNumber('+' + id.replace('@s.whatsapp.net', '')).getNumber('international'))
-            })
-            else v = id === '0@s.whatsapp.net' ? {
-                id, name: 'WhatsApp'
-            } : id === EdricBot.decodeJid(EdricBot.user.id) ? EdricBot.user : (store.contacts[id] || {})
-            return (withoutContact ? '' : v.name) || v.subject || v.verifiedName || PhoneNumber('+' + jid.replace('@s.whatsapp.net', '')).getNumber('international')
-        }
-
-        // Read mode from settings.js: 'public' or 'private'
-        EdricBot.public = (settings.commandMode || 'public') === 'public'
-        console.log(chalk.cyan(`📱 Bot mode: ${EdricBot.public ? 'PUBLIC' : 'PRIVATE'}`))
-
-        EdricBot.serializeM = (m) => smsg(EdricBot, m, store)
-
-        let pairingRequested = false
-        let lastConnectMsg = 0
-
-        EdricBot.ev.on('connection.update', async (s) => {
-            const { connection, lastDisconnect, qr } = s
-
-            if (qr && !pairingRequested && !EdricBot.authState.creds.registered) {
-                pairingRequested = true
-                console.log(chalk.yellow(`📱 Requesting pairing code for ${rawNumber}...`))
-                try {
-                    let code = await EdricBot.requestPairingCode(rawNumber)
-                    code = code?.match(/.{1,4}/g)?.join("-") || code
-                    console.log(chalk.black(chalk.bgGreen(`✅ READY — Enter this NOW: `)), chalk.black(chalk.white(code)))
-                    console.log(chalk.yellow(`\nEnter this code in WhatsApp:\n1. Open WhatsApp\n2. Settings > Linked Devices\n3. Link a Device > Link with phone number\n4. Enter: ${code}`))
-                } catch (error) {
-                    console.error('Error requesting pairing code:', error.message || error)
-                }
-            }
-
-            if (connection === 'connecting') console.log(chalk.yellow('🔄 Connecting to WhatsApp...'))
-
-            if (connection == "open") {
-                console.log(chalk.green(`😈 Edric Connected Successfully! ✅`))
-                console.log(chalk.blue(`Bot Version: ${settings.version || '1.0.0'}`))
-
-                // If we just paired (Chrome identity) — reconnect once as Android so view-once works
-                const creds = EdricBot.authState?.creds
-                if (creds?.me?.id && !global._switchedToAndroid) {
-                    global._switchedToAndroid = true
-                    console.log(chalk.yellow('🔄 Switching to Android identity for view-once support...'))
-                    await delay(2000)
-                    try { EdricBot.end(new Error('identity switch')) } catch {}
-                    // The close handler will auto-reconnect with Android identity
-                    return
-                }
-
-                const now = Date.now()
-                if (now - lastConnectMsg > 10 * 60 * 1000) {
-                    lastConnectMsg = now
-                    try {
-                        const ownerJid = `${rawNumber}@s.whatsapp.net`
-                        const ram = (process.memoryUsage().rss / 1024 / 1024).toFixed(1)
-                        const uptime = process.uptime()
-                        const hrs = Math.floor(uptime / 3600)
-                        const mins = Math.floor((uptime % 3600) / 60)
-
-                        await EdricBot.sendMessage(ownerJid, {
-                            text: `😈 *Edric Mini Connected!* ✅\n\n` +
-                                  `⏰ Time: ${new Date().toLocaleString()}\n` +
-                                  `📊 RAM: ${ram} MB\n` +
-                                  `⏳ Uptime: ${hrs}h ${mins}m\n` +
-                                  `🧬 Version: ${settings.version || '1.0.0'}\n` +
-                                  `📱 Mode: ${EdricBot.public ? 'Public' : 'Private'}\n\n` +
-                                  `_Bot is online and ready to use._`
-                        })
-                        console.log('📩 Connection message sent to owner DM')
-                    } catch (e) {
-                        console.error('❌ Could not send DM connection message:', e.message)
-                    }
-                }
-            }
-
-            if (connection === 'close') {
-                const statusCode = lastDisconnect?.error?.output?.statusCode
-                const errMsg = String(lastDisconnect?.error?.message || lastDisconnect?.error || '')
-                const isLoggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401
-                const isConflict =
-                    statusCode === DisconnectReason.connectionReplaced ||
-                    statusCode === 440 ||
-                    /conflict|replaced/i.test(errMsg)
-                const shouldReconnect = !isLoggedOut && !isConflict
-
-                console.log(chalk.red(`Connection closed (${statusCode}), reconnecting ${shouldReconnect}`))
-
-                if (isConflict) {
-                    console.log(chalk.yellow('⚠️ Session conflict: another device/instance connected.'))
-                    return
-                }
-                if (isLoggedOut) {
-                    try {
-                        rmSync('./session', { recursive: true, force: true })
-                        console.log(chalk.yellow('Session folder deleted. Please re-authenticate.'))
-                    } catch (error) { console.error('Error deleting session:', error) }
-                    return
-                }
-                if (shouldReconnect) {
-                    console.log(chalk.yellow('Reconnecting...'))
-                    await delay(5000)
-                    startEdricBot()
-                }
-            }
-        })
-
-        EdricBot.ev.on('group-participants.update', async (update) => {
-            await handleGroupParticipantUpdate(EdricBot, update);
-        });
-
-        EdricBot.ev.on('status.update', async (status) => {
-            await handleStatus(EdricBot, status);
-        });
-
-        EdricBot.ev.on('messages.reaction', async (status) => {
-            await handleStatus(EdricBot, status);
-        });
-
-        return EdricBot
+        const data = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
+        return data;
     } catch (error) {
-        console.error('Error in startEdricBot:', error)
-        await delay(5000)
-        startEdricBot()
+        console.error('Error loading user group data:', error);
+        return {
+            antibadword: {},
+            antilink: {},
+            welcome: {},
+            goodbye: {},
+            chatbot: {},
+            warnings: {}
+        };
     }
 }
 
-startEdricBot().catch(error => {
-    console.error('Fatal error:', error)
-    process.exit(1)
-})
-process.on('uncaughtException', (err) => {
-    console.error('Uncaught Exception:', err)
-})
-process.on('unhandledRejection', (err) => {
-    console.error('Unhandled Rejection:', err)
-})
+function saveUserGroupData(data) {
+    try {
+        const dataPath = path.join(__dirname, '../data/userGroupData.json');
+        const dir = path.dirname(dataPath);
+        if (!fs.existsSync(dir)) {
+            fs.mkdirSync(dir, { recursive: true });
+        }
+        fs.writeFileSync(dataPath, JSON.stringify(data, null, 2));
+        return true;
+    } catch (error) {
+        console.error('Error saving user group data:', error);
+        return false;
+    }
+}
+
+// ==================== ANTILINK ====================
+async function setAntilink(groupId, type, action) {
+    try {
+        const data = loadUserGroupData();
+        if (!data.antilink) data.antilink = {};
+        if (!data.antilink[groupId]) data.antilink[groupId] = {};
+        data.antilink[groupId] = {
+            enabled: type === 'on',
+            action: action || 'delete'
+        };
+        saveUserGroupData(data);
+        return true;
+    } catch (error) {
+        console.error('Error setting antilink:', error);
+        return false;
+    }
+}
+
+async function getAntilink(groupId, type) {
+    try {
+        const data = loadUserGroupData();
+        if (!data.antilink || !data.antilink[groupId]) return null;
+        return type === 'on' ? data.antilink[groupId] : null;
+    } catch (error) {
+        console.error('Error getting antilink:', error);
+        return null;
+    }
+}
+
+async function removeAntilink(groupId, type) {
+    try {
+        const data = loadUserGroupData();
+        if (data.antilink && data.antilink[groupId]) {
+            delete data.antilink[groupId];
+            saveUserGroupData(data);
+        }
+        return true;
+    } catch (error) {
+        console.error('Error removing antilink:', error);
+        return false;
+    }
+}
+
+// ==================== ANTITAG ====================
+async function setAntitag(groupId, type, action) {
+    try {
+        const data = loadUserGroupData();
+        if (!data.antitag) data.antitag = {};
+        if (!data.antitag[groupId]) data.antitag[groupId] = {};
+        data.antitag[groupId] = {
+            enabled: type === 'on',
+            action: action || 'delete'
+        };
+        saveUserGroupData(data);
+        return true;
+    } catch (error) {
+        console.error('Error setting antitag:', error);
+        return false;
+    }
+}
+
+async function getAntitag(groupId, type) {
+    try {
+        const data = loadUserGroupData();
+        if (!data.antitag || !data.antitag[groupId]) return null;
+        return type === 'on' ? data.antitag[groupId] : null;
+    } catch (error) {
+        console.error('Error getting antitag:', error);
+        return null;
+    }
+}
+
+async function removeAntitag(groupId, type) {
+    try {
+        const data = loadUserGroupData();
+        if (data.antitag && data.antitag[groupId]) {
+            delete data.antitag[groupId];
+            saveUserGroupData(data);
+        }
+        return true;
+    } catch (error) {
+        console.error('Error removing antitag:', error);
+        return false;
+    }
+}
+
+// ==================== WARNINGS ====================
+async function incrementWarningCount(groupId, userId) {
+    try {
+        const data = loadUserGroupData();
+        if (!data.warnings) data.warnings = {};
+        if (!data.warnings[groupId]) data.warnings[groupId] = {};
+        if (!data.warnings[groupId][userId]) data.warnings[groupId][userId] = 0;
+        data.warnings[groupId][userId]++;
+        saveUserGroupData(data);
+        return data.warnings[groupId][userId];
+    } catch (error) {
+        console.error('Error incrementing warning count:', error);
+        return 0;
+    }
+}
+
+async function resetWarningCount(groupId, userId) {
+    try {
+        const data = loadUserGroupData();
+        if (data.warnings && data.warnings[groupId] && data.warnings[groupId][userId]) {
+            data.warnings[groupId][userId] = 0;
+            saveUserGroupData(data);
+        }
+        return true;
+    } catch (error) {
+        console.error('Error resetting warning count:', error);
+        return false;
+    }
+}
+
+// ==================== SUDO ====================
+async function isSudo(userId) {
+    try {
+        const data = loadUserGroupData();
+        return data.sudo && data.sudo.includes(userId);
+    } catch (error) {
+        console.error('Error checking sudo:', error);
+        return false;
+    }
+}
+
+async function addSudo(userJid) {
+    try {
+        const data = loadUserGroupData();
+        if (!data.sudo) data.sudo = [];
+        if (!data.sudo.includes(userJid)) {
+            data.sudo.push(userJid);
+            saveUserGroupData(data);
+        }
+        return true;
+    } catch (error) {
+        console.error('Error adding sudo:', error);
+        return false;
+    }
+}
+
+async function removeSudo(userJid) {
+    try {
+        const data = loadUserGroupData();
+        if (!data.sudo) data.sudo = [];
+        const idx = data.sudo.indexOf(userJid);
+        if (idx !== -1) {
+            data.sudo.splice(idx, 1);
+            saveUserGroupData(data);
+        }
+        return true;
+    } catch (error) {
+        console.error('Error removing sudo:', error);
+        return false;
+    }
+}
+
+async function getSudoList() {
+    try {
+        const data = loadUserGroupData();
+        return Array.isArray(data.sudo) ? data.sudo : [];
+    } catch (error) {
+        console.error('Error getting sudo list:', error);
+        return [];
+    }
+}
+
+// ==================== WELCOME ====================
+async function addWelcome(jid, enabled, message) {
+    try {
+        const data = loadUserGroupData();
+        if (!data.welcome) data.welcome = {};
+        data.welcome[jid] = {
+            enabled: enabled,
+            message: message || '╭─👋 Welcome ─╮\n' +
+                '│ 🙍‍♂️ User: {user}\n' +
+                '│ 💬 Group: {group}\n' +
+                '│ 🎉 Welcome to the family!\n' +
+                '╰─😈 Enjoy your stay!',
+            channelId: '120363400772273632@newsletter'
+        };
+        saveUserGroupData(data);
+        return true;
+    } catch (error) {
+        console.error('Error in addWelcome:', error);
+        return false;
+    }
+}
+
+async function delWelcome(jid) {
+    try {
+        const data = loadUserGroupData();
+        if (data.welcome && data.welcome[jid]) {
+            delete data.welcome[jid];
+            saveUserGroupData(data);
+        }
+        return true;
+    } catch (error) {
+        console.error('Error in delWelcome:', error);
+        return false;
+    }
+}
+
+async function isWelcomeOn(jid) {
+    try {
+        const data = loadUserGroupData();
+        return data.welcome && data.welcome[jid] && data.welcome[jid].enabled;
+    } catch (error) {
+        console.error('Error in isWelcomeOn:', error);
+        return false;
+    }
+}
+
+async function getWelcome(jid) {
+    try {
+        const data = loadUserGroupData();
+        return data.welcome && data.welcome[jid] ? data.welcome[jid].message : null;
+    } catch (error) {
+        console.error('Error in getWelcome:', error);
+        return null;
+    }
+}
+
+// ==================== GOODBYE ====================
+async function addGoodbye(jid, enabled, message) {
+    try {
+        const data = loadUserGroupData();
+        if (!data.goodbye) data.goodbye = {};
+        data.goodbye[jid] = {
+            enabled: enabled,
+            message: message || '╭─👋 Farewell Alert ─╮\n' +
+                '│ 🙍‍♂️ User: {user}\n' +
+                '│ 💬 Group: {group}\n' +
+                '│ 🧹 Status: Left without saying a word\n' +
+                '╰─💀 We’ll pretend to miss you 😏',
+            channelId: '120363400772273632@newsletter'
+        };
+        saveUserGroupData(data);
+        return true;
+    } catch (error) {
+        console.error('Error in addGoodbye:', error);
+        return false;
+    }
+}
+
+async function delGoodBye(jid) {
+    try {
+        const data = loadUserGroupData();
+        if (data.goodbye && data.goodbye[jid]) {
+            delete data.goodbye[jid];
+            saveUserGroupData(data);
+        }
+        return true;
+    } catch (error) {
+        console.error('Error in delGoodBye:', error);
+        return false;
+    }
+}
+
+async function isGoodByeOn(jid) {
+    try {
+        const data = loadUserGroupData();
+        return data.goodbye && data.goodbye[jid] && data.goodbye[jid].enabled;
+    } catch (error) {
+        console.error('Error in isGoodByeOn:', error);
+        return false;
+    }
+}
+
+async function getGoodbye(jid) {
+    try {
+        const data = loadUserGroupData();
+        return data.goodbye && data.goodbye[jid] ? data.goodbye[jid].message : null;
+    } catch (error) {
+        console.error('Error in getGoodbye:', error);
+        return null;
+    }
+}
+
+// ==================== ANTIBADWORD ====================
+async function setAntiBadword(groupId, type, action) {
+    try {
+        const data = loadUserGroupData();
+        if (!data.antibadword) data.antibadword = {};
+        if (!data.antibadword[groupId]) data.antibadword[groupId] = {};
+        data.antibadword[groupId] = {
+            enabled: type === 'on',
+            action: action || 'delete'
+        };
+        saveUserGroupData(data);
+        return true;
+    } catch (error) {
+        console.error('Error setting antibadword:', error);
+        return false;
+    }
+}
+
+async function getAntiBadword(groupId, type) {
+    try {
+        const data = loadUserGroupData();
+        if (!data.antibadword || !data.antibadword[groupId]) {
+            console.log('No antibadword config found');
+            return null;
+        }
+        const config = data.antibadword[groupId];
+        return type === 'on' ? config : null;
+    } catch (error) {
+        console.error('Error getting antibadword:', error);
+        return null;
+    }
+}
+
+async function removeAntiBadword(groupId, type) {
+    try {
+        const data = loadUserGroupData();
+        if (data.antibadword && data.antibadword[groupId]) {
+            delete data.antibadword[groupId];
+            saveUserGroupData(data);
+        }
+        return true;
+    } catch (error) {
+        console.error('Error removing antibadword:', error);
+        return false;
+    }
+}
+
+// ==================== CHATBOT ====================
+async function setChatbot(groupId, enabled) {
+    try {
+        const data = loadUserGroupData();
+        if (!data.chatbot) data.chatbot = {};
+        data.chatbot[groupId] = { enabled: enabled };
+        saveUserGroupData(data);
+        return true;
+    } catch (error) {
+        console.error('Error setting chatbot:', error);
+        return false;
+    }
+}
+
+async function getChatbot(groupId) {
+    try {
+        const data = loadUserGroupData();
+        return data.chatbot?.[groupId] || null;
+    } catch (error) {
+        console.error('Error getting chatbot:', error);
+        return null;
+    }
+}
+
+async function removeChatbot(groupId) {
+    try {
+        const data = loadUserGroupData();
+        if (data.chatbot && data.chatbot[groupId]) {
+            delete data.chatbot[groupId];
+            saveUserGroupData(data);
+        }
+        return true;
+    } catch (error) {
+        console.error('Error removing chatbot:', error);
+        return false;
+    }
+}
+
+module.exports = {
+    setAntilink,
+    getAntilink,
+    removeAntilink,
+    setAntitag,
+    getAntitag,
+    removeAntitag,
+    incrementWarningCount,
+    resetWarningCount,
+    isSudo,
+    addSudo,
+    removeSudo,
+    getSudoList,
+    addWelcome,
+    delWelcome,
+    isWelcomeOn,
+    getWelcome,
+    addGoodbye,
+    delGoodBye,
+    isGoodByeOn,
+    getGoodbye,
+    setAntiBadword,
+    getAntiBadword,
+    removeAntiBadword,
+    setChatbot,
+    getChatbot,
+    removeChatbot,
+};
